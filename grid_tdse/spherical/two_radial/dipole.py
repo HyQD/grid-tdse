@@ -539,20 +539,7 @@ class TwoRadialAxialDipoleInteraction:
     def field_amplitude(self, time: float) -> float:
         """Evaluate and sum the scalar z-polarized field profiles."""
 
-        amplitude = 0.0
-        for index, field in enumerate(self.fields):
-            value = np.asarray(field(time))
-            if (
-                value.ndim != 0
-                or not np.issubdtype(value.dtype, np.number)
-                or np.iscomplexobj(value)
-                or not np.isfinite(value)
-            ):
-                raise ValueError(
-                    f"field {index} must return a finite real scalar"
-                )
-            amplitude += float(value)
-        return amplitude
+        return _sum_axial_field_profiles(self.fields, time)
 
     def apply(self, state: np.ndarray, time: float) -> np.ndarray:
         """Return the complete time-dependent dipole action."""
@@ -632,6 +619,23 @@ def _apply_compact_length_tile_row_wise(
                 value += angular1[transition] * values[inputs[transition], i, j]
             radial_value = radial[i] if coordinate == 1 else radial[j]
             result[output, i, j] = -coupling * radial_value * value
+
+
+def _sum_axial_field_profiles(fields, time: float) -> float:
+    amplitude = 0.0
+    for index, field in enumerate(fields):
+        value = np.asarray(field(time))
+        if (
+            value.ndim != 0
+            or not np.issubdtype(value.dtype, np.number)
+            or np.iscomplexobj(value)
+            or not np.isfinite(value)
+        ):
+            raise ValueError(
+                f"field {index} must return a finite real scalar"
+            )
+        amplitude += float(value)
+    return amplitude
 
 
 def _field_profiles(fields, gauge: DipoleGauge) -> tuple[Callable, ...]:

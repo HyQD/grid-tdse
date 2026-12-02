@@ -28,6 +28,7 @@ foundation:
 - [Distributed two-radial Hamiltonian and reductions](distributed_two_radial_hamiltonian.md)
 - [Distributed non-BO diatomic ground states](distributed_ground_state.md)
 - [Axial two-radial dipole interactions](two_radial_dipole_interaction.md)
+- [Fixed-axis two-radial diatomic dynamics](spherical_two_radial_fixed_axis_dynamics.md)
 - [Real-time propagation](real_time_propagation.md)
 
 Runnable calculations are kept in the [`examples`](../examples) directory.

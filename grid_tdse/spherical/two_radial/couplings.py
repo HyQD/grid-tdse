@@ -103,6 +103,12 @@ def build_coulomb_couplings(
                         "reduce the angular truncation or raise max_pairs"
                     )
 
+    return _pack_coulomb_couplings(rows, basis1.n_channels, basis2.n_channels)
+
+
+def _pack_coulomb_couplings(rows, n_channels_1, n_channels_2) -> CoulombCouplings:
+    """Pack coupling records grouped by their output channel pair."""
+
     if not rows:
         empty = np.empty(0, dtype=np.int32)
         return CoulombCouplings(
@@ -113,15 +119,15 @@ def build_coulomb_couplings(
             empty,
             empty,
             np.empty(0),
-            basis1.n_channels,
-            basis2.n_channels,
+            n_channels_1,
+            n_channels_2,
         )
 
     rows.sort(key=lambda row: (row[0], row[1], row[4]))
     values = np.asarray(rows)
     out1 = values[:, 0].astype(np.int32)
     out2 = values[:, 1].astype(np.int32)
-    keys = out1.astype(np.int64) * basis2.n_channels + out2
+    keys = out1.astype(np.int64) * n_channels_2 + out2
     starts = np.flatnonzero(np.r_[True, keys[1:] != keys[:-1]])
 
     return CoulombCouplings(
@@ -132,6 +138,6 @@ def build_coulomb_couplings(
         input_2=np.ascontiguousarray(values[:, 3].astype(np.int32)),
         radial_index=np.ascontiguousarray(values[:, 4].astype(np.int32)),
         coefficient=np.ascontiguousarray(values[:, 5]),
-        n_channels_1=basis1.n_channels,
-        n_channels_2=basis2.n_channels,
+        n_channels_1=n_channels_1,
+        n_channels_2=n_channels_2,
     )

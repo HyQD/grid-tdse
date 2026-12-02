@@ -162,6 +162,14 @@ class TwoRadialSystemSpec:
         constructs the dense per-channel one-body matrices.
         """
 
+        return self._build(radial_operator_mode=radial_operator_mode)
+
+    def _build(
+        self,
+        *,
+        radial_operator_mode: RadialOperatorMode,
+        couplings: CoulombCouplings | None = None,
+    ) -> "TwoRadialSystem":
         if radial_operator_mode not in {"global", "element-local"}:
             raise ValueError(
                 "radial_operator_mode must be 'global' or 'element-local'"
@@ -187,12 +195,13 @@ class TwoRadialSystemSpec:
             self.coordinate2.basis,
             self.M_tot,
         )
-        couplings = build_coulomb_couplings(
-            self.coordinate1.basis,
-            self.coordinate2.basis,
-            self.multipoles,
-            angular_pairs=angular_pairs,
-        )
+        if couplings is None:
+            couplings = build_coulomb_couplings(
+                self.coordinate1.basis,
+                self.coordinate2.basis,
+                self.multipoles,
+                angular_pairs=angular_pairs,
+            )
         retain_global_operators = radial_operator_mode == "global"
         return TwoRadialSystem(
             grid1=grid1,

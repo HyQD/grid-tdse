@@ -12,3 +12,7 @@ ground-state and real-time calculations.
 - [`coupled_gs_nbo_diatomics.py`](coupled_gs_nbo_diatomics.py) validates the
   serial coupled-angular Davidson path for H2+, HD+, and D2+ on fixed moderate
   grids; its energies are not physical convergence results.
+- [`non_bo_diatomic_fixed_axis_dynamics.py`](non_bo_diatomic_fixed_axis_dynamics.py) runs
+  serial fixed-axis H2+, HD+, or D2+ from a Davidson ground state, with
+  optional radial absorbers and clamped-bond comparisons.
+  [Usage guide](../../../docs/spherical_two_radial_fixed_axis_dynamics.md)

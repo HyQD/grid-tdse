@@ -44,6 +44,51 @@ exchange parity reduction.
 Only FEM-DVR is supported initially. Radial sinc-DVR requires a separate
 velocity implementation because its first-derivative matrix depends on `l`.
 
+## Fixed molecular axis
+
+For a vibrating bond constrained to the laboratory $+z$ direction, use
+`NonBornOppenheimerDiatomicIonTDSE(..., nuclear_motion="fixed_axis")`.
+Set `field_gauge="length"` for profiles returning $E_z(t)$ and
+`field_gauge="velocity"` for profiles returning $A_z(t)$, with
+$E_z=-\dot A_z$ when comparing the two. Here the reduced radial state
+has measure $dr\,dR$ and no internuclear angular index. The electronic
+coordinate is measured from the nuclear center of mass and $R$ is the
+physical internuclear separation. The dipole and velocity-gauge
+interaction are
+
+$$
+D_z=\xi_r r\cos\theta_r+\xi_R R,\qquad
+H_{\mathrm{int}}^{(V)}(t)=-A_z(t)
+\left(\frac{\xi_r}{\mu_r}p_{z,r}+\frac{\xi_R}{\mu_R}p_R\right),
+\qquad p_R=-i\partial_R.
+$$
+
+The electronic momentum retains the usual spherical-coordinate
+derivative and angular terms. The stretch momentum uses the scalar
+first derivative on the Dirichlet FEM-DVR grid for $R$. Its
+coefficient vanishes for H2+ and D2+. For HD+, the ordered internuclear
+vector points from D to H and $\xi_R$ is positive.
+
+Ground-state initialization uses $A_z(t_0)=0$. A supplied wavefunction
+array is interpreted in the selected gauge at $t_0$.
+For comparisons starting at $A_z(t_0)=0$, the implemented velocity-gauge
+state is related to the length-gauge state in the continuous model by
+
+$$
+\Psi_V(t)=\exp\!\left(i C\int_{t_0}^{t} A_z(s)^2\,ds\right)
+          \exp\!\left(i A_z(t)D_z\right)\Psi_L(t),
+\qquad
+C=\frac{\xi_r^2}{2\mu_r}+\frac{\xi_R^2}{2\mu_R}.
+$$
+
+The scalar factor accounts for omitting $C A_z^2$ from the propagated
+Hamiltonian. When $A_z(t)=0$ after the pulse, the scalar factor supplies
+the entire correction. During the pulse, comparisons in a finite
+angular basis also involve projecting the spatial factor onto the
+retained channels. The `dipole(state)` action applies $D_z$ in either
+gauge. Dipole and radial probability expectations can be compared
+directly at each time.
+
 ## Analytical axial delta kick
 
 `AxialDeltaKick` implements the instantaneous state transformation described

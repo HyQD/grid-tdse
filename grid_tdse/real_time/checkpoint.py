@@ -14,8 +14,9 @@ from typing import Any, Mapping
 import numpy as np
 
 _FORMAT_NAME = "grid-tdse-real-time-checkpoint"
-_FORMAT_VERSION = 3
-_SUPPORTED_FORMAT_VERSIONS = {1, 2, 3}
+_FORMAT_VERSION = 4
+_DENSE_FORMAT_VERSION = 3
+_SUPPORTED_FORMAT_VERSIONS = {1, 2, 3, 4}
 
 
 @dataclass(frozen=True)
@@ -52,6 +53,7 @@ class RealTimeCheckpointSegment:
     )
     krylov_error_estimates: np.ndarray = field(default_factory=lambda: np.empty(0))
     step_wall_times: np.ndarray = field(default_factory=lambda: np.empty(0))
+    sample_intervals: dict[str, int] = field(default_factory=dict)
 
     def __post_init__(self) -> None:
         initial_time = _finite_real(self.initial_time, "segment initial time")
@@ -191,14 +193,23 @@ class RealTimeCheckpointSegment:
         if times[-1] > target_final_time + time_tolerance:
             raise ValueError("checkpoint segment extends beyond its target final time")
 
+        intervals = _validated_sample_intervals(self.sample_intervals, self.samples)
+        include_final = _segment_complete(
+            float(times[-1]), target_final_time, initial_time, time_step, n_steps
+        )
         checked_samples = {}
         for name, values in self.samples.items():
             if not isinstance(name, str) or not name:
                 raise ValueError("checkpoint sample names must be nonempty strings")
             sample = _finite_array(values, f"checkpoint sample {name!r}")
-            if sample.ndim == 0 or sample.shape[0] != times.size:
+            stride = intervals.get(name, 1)
+            expected_count = n_steps // stride + 1
+            if include_final and n_steps % stride:
+                expected_count += 1
+            if sample.ndim == 0 or sample.shape[0] != expected_count:
                 raise ValueError(
-                    f"checkpoint sample {name!r} must have one value per time"
+                    f"checkpoint sample {name!r} must have one value per "
+                    "scheduled sample time"
                 )
             checked_samples[name] = _read_only_copy(sample)
 
@@ -223,6 +234,7 @@ class RealTimeCheckpointSegment:
             _read_only_copy(step_wall_times),
         )
         object.__setattr__(self, "samples", checked_samples)
+        object.__setattr__(self, "sample_intervals", intervals)
         object.__setattr__(self, "initial_time", initial_time)
         object.__setattr__(self, "target_final_time", target_final_time)
         object.__setattr__(self, "requested_time_step", requested_time_step)
@@ -256,14 +268,27 @@ class RealTimeCheckpointSegment:
     def complete(self) -> bool:
         """Whether this segment reached its requested target final time."""
 
-        return bool(
-            np.isclose(
-                self.current_time,
-                self.target_final_time,
-                rtol=0.0,
-                atol=1.0e-13,
-            )
+        return _segment_complete(
+            self.current_time,
+            self.target_final_time,
+            self.initial_time,
+            self.time_step,
+            self.n_steps,
         )
+
+    def sample_steps(self, name: str) -> np.ndarray:
+        """Return segment step indices for the stored samples of one observable."""
+
+        if name not in self.samples:
+            raise KeyError(name)
+        return _sample_steps(
+            self.n_steps, self.sample_intervals.get(name, 1), self.complete
+        )
+
+    def sample_times(self, name: str) -> np.ndarray:
+        """Return physical times for the stored samples of one observable."""
+
+        return self.times[self.sample_steps(name)]
 
 
 @dataclass(frozen=True)
@@ -376,6 +401,7 @@ def save_real_time_checkpoint(
 
     arrays: dict[str, np.ndarray] = {"state": np.asarray(checkpoint.state)}
     segment_metadata = []
+    sparse_samples = any(segment.sample_intervals for segment in checkpoint.segments)
     for segment_index, segment in enumerate(checkpoint.segments):
         prefix = f"segment_{segment_index:04d}"
         arrays[f"{prefix}_times"] = segment.times
@@ -405,13 +431,15 @@ def save_real_time_checkpoint(
                 "sample_names": sample_names,
             }
         )
+        if segment.sample_intervals:
+            segment_metadata[-1]["sample_intervals"] = segment.sample_intervals
 
     trajectory_arrays = {
         name: values for name, values in arrays.items() if name != "state"
     }
     archive_metadata = {
         "format": _FORMAT_NAME,
-        "format_version": _FORMAT_VERSION,
+        "format_version": _FORMAT_VERSION if sparse_samples else _DENSE_FORMAT_VERSION,
         "units": "atomic",
         "created_with": {
             "grid_tdse_version": _package_version(),
@@ -553,6 +581,11 @@ def load_real_time_checkpoint(
                     krylov_error_estimates=krylov_values("krylov_error_estimates"),
                     step_wall_times=step_wall_values(),
                     samples=samples,
+                    sample_intervals=(
+                        values.get("sample_intervals", {})
+                        if format_version >= 4
+                        else {}
+                    ),
                     integrator=values["integrator"],
                     dynamics=values["dynamics"],
                 )
@@ -570,6 +603,49 @@ def load_real_time_checkpoint(
     if _arrays_id(trajectory_arrays) != archive_metadata.get("trajectory_data_id"):
         raise ValueError("real-time checkpoint trajectory checksum does not match")
     return checkpoint
+
+
+def _segment_complete(
+    current_time: float,
+    final_time: float,
+    initial_time: float,
+    time_step: float,
+    n_steps: int,
+) -> bool:
+    # Absolute time tolerance alone can mark the penultimate step as final.
+    target_steps = round((final_time - initial_time) / time_step)
+    return n_steps == target_steps and bool(
+        np.isclose(current_time, final_time, rtol=0.0, atol=1.0e-13)
+    )
+
+
+def _validated_sample_intervals(
+    values: Mapping[str, int] | None, samplers: Mapping[str, Any]
+) -> dict[str, int]:
+    if values is None:
+        return {}
+    if not isinstance(values, Mapping):
+        raise TypeError(
+            "sample_intervals must be a mapping from sample names to strides"
+        )
+    intervals = {}
+    for name, raw_stride in values.items():
+        if name not in samplers:
+            raise ValueError(f"sample_intervals names an unknown sampler {name!r}")
+        label = f"sample interval for {name!r}"
+        stride = _optional_positive_integer(raw_stride, label)
+        if stride is None:
+            raise TypeError(f"{label} must be a positive integer")
+        if stride > 1:
+            intervals[name] = stride
+    return intervals
+
+
+def _sample_steps(n_steps: int, stride: int, include_final: bool) -> np.ndarray:
+    steps = np.arange(0, n_steps + 1, min(stride, n_steps + 1), dtype=int)
+    if include_final and n_steps % stride:
+        steps = np.append(steps, n_steps)
+    return steps
 
 
 def _finite_array(values, name: str, *, ndim: int | None = None) -> np.ndarray:
