@@ -2,7 +2,7 @@ r"""Representation-independent real-time Schrödinger propagation."""
 
 from collections.abc import Callable, Mapping, Sequence
 from contextlib import nullcontext
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 import json
 from os import PathLike
 from pathlib import Path
@@ -23,6 +23,8 @@ from tqdm.auto import tqdm
 from .checkpoint import (
     RealTimeCheckpoint,
     RealTimeCheckpointSegment,
+    _sample_steps,
+    _validated_sample_intervals,
     load_real_time_checkpoint,
     save_real_time_checkpoint,
 )
@@ -58,6 +60,19 @@ class RealTimePropagationResult:
     initial_norm: float
     history: tuple[RealTimePropagationStep, ...]
     samples: dict[str, np.ndarray]
+    sample_intervals: dict[str, int] = field(default_factory=dict)
+
+    def sample_steps(self, name: str) -> np.ndarray:
+        """Return step indices for the recorded samples of one observable."""
+
+        if name not in self.samples:
+            raise KeyError(name)
+        return _sample_steps(self.n_steps, self.sample_intervals.get(name, 1), True)
+
+    def sample_times(self, name: str) -> np.ndarray:
+        """Return physical times for the recorded samples of one observable."""
+
+        return self.times[self.sample_steps(name)]
 
     @property
     def n_steps(self) -> int:
@@ -320,6 +335,7 @@ class RealTimePropagator:
             Mapping[str, Callable[[np.ndarray, float], np.ndarray | complex | float]]
             | None
         ) = None,
+        sample_intervals: Mapping[str, int] | None = None,
         state_observer: StateObserver | None = None,
         post_step: Callable[[np.ndarray, float], np.ndarray] | None = None,
         checkpoint_path: str | PathLike[str] | None = None,
@@ -359,6 +375,11 @@ class RealTimePropagator:
             callables. Each sampler is evaluated at the initial time and after
             every accepted step. Samplers must not modify the read-only state
             view they receive.
+        sample_intervals
+            Optional positive step strides for named samplers. Those samplers
+            record the initial state, every accepted step divisible by their
+            stride, and the final state. Access their individual time grids
+            with ``result.sample_times(name)``.
         state_observer
             Optional callback evaluated for the initial state and every
             accepted state. It receives a read-only state view, accepted-step
@@ -398,6 +419,7 @@ class RealTimePropagator:
             linear_combination_factory=linear_combination_factory,
             preconditioner=preconditioner,
             samplers=samplers,
+            sample_intervals=sample_intervals,
             state_observer=state_observer,
             post_step=post_step,
             checkpoint_path=checkpoint_path,
@@ -425,6 +447,7 @@ class RealTimePropagator:
             Mapping[str, Callable[[np.ndarray, float], np.ndarray | complex | float]]
             | None
         ) = None,
+        sample_intervals: Mapping[str, int] | None = None,
         state_observer: StateObserver | None = None,
         post_step: Callable[[np.ndarray, float], np.ndarray] | None = None,
         checkpoint_path: str | PathLike[str] | None = None,
@@ -437,9 +460,9 @@ class RealTimePropagator:
         """Exactly resume an interrupted propagation segment.
 
         Exact recovery requires the original target time, time step,
-        integrator settings, dynamics metadata, and sampler names. Use
-        :meth:`continue_from` to start a new stage with a different field or
-        propagation configuration.
+        integrator settings, dynamics metadata, sampler names and sample
+        intervals. Use :meth:`continue_from` to start a new stage with a
+        different field or propagation configuration.
         """
 
         stored = _checkpoint_value(checkpoint)
@@ -453,6 +476,7 @@ class RealTimePropagator:
             linear_combination_factory=linear_combination_factory,
             preconditioner=preconditioner,
             samplers=samplers,
+            sample_intervals=sample_intervals,
             state_observer=state_observer,
             post_step=post_step,
             checkpoint_path=checkpoint_path,
@@ -480,6 +504,7 @@ class RealTimePropagator:
             Mapping[str, Callable[[np.ndarray, float], np.ndarray | complex | float]]
             | None
         ) = None,
+        sample_intervals: Mapping[str, int] | None = None,
         state_observer: StateObserver | None = None,
         post_step: Callable[[np.ndarray, float], np.ndarray] | None = None,
         checkpoint_path: str | PathLike[str] | None = None,
@@ -507,6 +532,7 @@ class RealTimePropagator:
             linear_combination_factory=linear_combination_factory,
             preconditioner=preconditioner,
             samplers=samplers,
+            sample_intervals=sample_intervals,
             state_observer=state_observer,
             post_step=post_step,
             checkpoint_path=checkpoint_path,
@@ -529,6 +555,7 @@ class RealTimePropagator:
         linear_combination_factory,
         preconditioner,
         samplers,
+        sample_intervals,
         state_observer,
         post_step,
         checkpoint_path,
@@ -581,6 +608,9 @@ class RealTimePropagator:
             "checkpoint_metadata",
         )
         sampler_functions = _sampler_functions(samplers)
+        sample_intervals = _validated_sample_intervals(
+            sample_intervals, sampler_functions
+        )
         integrator_metadata = self._integrator_metadata()
         destination = _checkpoint_destination(
             checkpoint_path,
@@ -597,7 +627,14 @@ class RealTimePropagator:
                 raise ValueError("initial_state has zero norm")
             history = []
             sample_storage = {name: [] for name in sampler_functions}
-            _sample(state, self.initial_time, sampler_functions, sample_storage)
+            _sample(
+                state,
+                self.initial_time,
+                sampler_functions,
+                sample_storage,
+                sample_intervals,
+                step=0,
+            )
             segment_initial_time = self.initial_time
             segment_initial_norm = initial_norm
             segment_prefix: tuple[RealTimeCheckpointSegment, ...] = ()
@@ -619,6 +656,7 @@ class RealTimePropagator:
                 ) = self._resume_segment(
                     previous_checkpoint,
                     sampler_functions,
+                    sample_intervals,
                     integrator_metadata,
                     dynamics,
                     archive_metadata,
@@ -634,6 +672,8 @@ class RealTimePropagator:
                     self.initial_time,
                     sampler_functions,
                     sample_storage,
+                    sample_intervals,
+                    step=0,
                 )
                 segment_initial_time = self.initial_time
                 segment_initial_norm = initial_norm
@@ -713,13 +753,16 @@ class RealTimePropagator:
                     **self._step_diagnostics(integrator),
                 )
                 history.append(record)
+                final = local_step == self.n_steps
                 _sample(
                     state,
                     record.time,
                     sampler_functions,
                     sample_storage,
+                    sample_intervals,
+                    step=step,
+                    final=final,
                 )
-                final = local_step == self.n_steps
                 checkpoint = destination is not None and (
                     final or (interval is not None and step % interval == 0)
                 )
@@ -729,6 +772,7 @@ class RealTimePropagator:
                         state,
                         history,
                         sample_storage,
+                        sample_intervals,
                         segment_initial_time,
                         segment_initial_norm,
                         segment_prefix,
@@ -763,6 +807,7 @@ class RealTimePropagator:
             time_step=self.time_step,
             initial_norm=segment_initial_norm,
             history=tuple(history),
+            sample_intervals=sample_intervals,
             samples={
                 name: np.asarray(values) for name, values in sample_storage.items()
             },
@@ -889,6 +934,7 @@ class RealTimePropagator:
         self,
         checkpoint,
         sampler_functions,
+        sample_intervals,
         integrator_metadata,
         dynamics,
         archive_metadata,
@@ -924,6 +970,8 @@ class RealTimePropagator:
             raise ValueError("exact resume requires matching dynamics metadata")
         if set(sampler_functions) != set(segment.samples):
             raise ValueError("exact resume requires the original sampler names")
+        if sample_intervals != segment.sample_intervals:
+            raise ValueError("exact resume requires the original sample intervals")
         if archive_metadata and archive_metadata != checkpoint.metadata:
             raise ValueError("exact resume checkpoint metadata does not match")
 
@@ -968,6 +1016,7 @@ class RealTimePropagator:
         state,
         history,
         sample_storage,
+        sample_intervals,
         segment_initial_time,
         segment_initial_norm,
         segment_prefix,
@@ -1023,6 +1072,7 @@ class RealTimePropagator:
             samples={
                 name: np.asarray(values) for name, values in sample_storage.items()
             },
+            sample_intervals=sample_intervals,
             integrator=integrator_metadata,
             dynamics=dynamics,
         )
@@ -1178,10 +1228,12 @@ def _sampler_functions(samplers) -> dict[str, Callable]:
     return result
 
 
-def _sample(state, time, samplers, storage) -> None:
+def _sample(state, time, samplers, storage, intervals, *, step, final=False) -> None:
     read_only_state = state.view()
     read_only_state.flags.writeable = False
     for name, sampler in samplers.items():
+        if not final and step % intervals.get(name, 1):
+            continue
         value = np.asarray(sampler(read_only_state, time))
         if not np.issubdtype(value.dtype, np.number):
             raise TypeError(f"sampler {name!r} must return numeric values")

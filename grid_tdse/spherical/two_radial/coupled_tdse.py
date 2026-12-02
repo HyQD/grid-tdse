@@ -64,6 +64,7 @@ class CoupledNonBornOppenheimerDiatomicIonTDSE(
         system: str,
         *,
         wf_representation: Literal["coupled"] = "coupled",
+        nuclear_motion: Literal["rotating"] = "rotating",
         electronic_grid: FEMDVRGridSpec,
         internuclear_grid: FEMDVRGridSpec,
         initial_state: CoupledInitialState | None = None,
@@ -120,6 +121,8 @@ class CoupledNonBornOppenheimerDiatomicIonTDSE(
         coupling_tolerance: float = 1.0e-12,
         max_coupling_pairs: int = 20_000_000,
     ) -> None:
+        if nuclear_motion != "rotating":
+            raise ValueError("coupled dynamics requires nuclear_motion='rotating'")
         if wf_representation != "coupled":
             raise ValueError(
                 "the coupled constructor requires wf_representation='coupled'"

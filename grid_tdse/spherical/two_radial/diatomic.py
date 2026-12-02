@@ -283,7 +283,8 @@ class NonBornOppenheimerDiatomicIonGroundState:
     angular representation. ``wf_representation="uncoupled"`` preserves this
     default interface. ``wf_representation="coupled"`` dispatches once to the
     coupled Davidson path, which instead accepts ``l1_max``, ``l2_max``, and
-    ``L_max``.
+    ``L_max``. Use ``nuclear_motion="fixed_axis"`` for a Davidson solve with
+    vibrational motion along a fixed molecular axis.
     """
 
     _CANONICAL_NAMES = {
@@ -296,9 +297,26 @@ class NonBornOppenheimerDiatomicIonGroundState:
         cls,
         *args,
         wf_representation: Literal["uncoupled", "coupled"] = "uncoupled",
+        nuclear_motion: Literal["rotating", "fixed_axis"] = "rotating",
         **kwargs,
     ):
         if cls is NonBornOppenheimerDiatomicIonGroundState:
+            if nuclear_motion == "fixed_axis":
+                if wf_representation != "uncoupled":
+                    raise ValueError(
+                        "fixed-axis ground states require wf_representation='uncoupled'"
+                    )
+                from .fixed_axis_diatomic import (
+                    FixedAxisNonBornOppenheimerDiatomicIonGroundState,
+                )
+
+                return FixedAxisNonBornOppenheimerDiatomicIonGroundState(
+                    *args, **kwargs
+                )
+            if nuclear_motion != "rotating":
+                raise ValueError(
+                    "nuclear_motion must be 'rotating' or 'fixed_axis'"
+                )
             if wf_representation == "coupled":
                 from .coupled_diatomic import (
                     CoupledNonBornOppenheimerDiatomicIonGroundState,
@@ -318,6 +336,7 @@ class NonBornOppenheimerDiatomicIonGroundState:
         system: str,
         *,
         wf_representation: Literal["uncoupled", "coupled"] = "uncoupled",
+        nuclear_motion: Literal["rotating"] = "rotating",
         electronic_grid: FEMDVRGridSpec,
         internuclear_grid: FEMDVRGridSpec,
         inversion_parity: Parity,

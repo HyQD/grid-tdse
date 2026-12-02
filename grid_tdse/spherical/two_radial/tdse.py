@@ -83,57 +83,58 @@ class _SignedAxialField:
         return self.sign * self.profile(time)
 
 
+_INTEGRATOR_OPTIONS = {
+    "crank-nicolson": {
+        "solver",
+        "rtol",
+        "atol",
+        "max_iterations",
+        "restart",
+        "preconditioner",
+        "preconditioner_options",
+        "reality_tolerance",
+    },
+    "sil": {
+        "max_krylov_dimension",
+        "rtol",
+        "atol",
+        "max_refinements",
+        "reorthogonalize",
+        "breakdown_tolerance",
+        "reality_tolerance",
+    },
+    "sia": {
+        "max_krylov_dimension",
+        "rtol",
+        "atol",
+        "max_refinements",
+        "reorthogonalize",
+        "breakdown_tolerance",
+        "reality_tolerance",
+    },
+    "cf4-sil": {
+        "max_krylov_dimension",
+        "rtol",
+        "atol",
+        "max_refinements",
+        "reorthogonalize",
+        "breakdown_tolerance",
+        "reality_tolerance",
+    },
+    "cf4-sia": {
+        "max_krylov_dimension",
+        "rtol",
+        "atol",
+        "max_refinements",
+        "reorthogonalize",
+        "breakdown_tolerance",
+        "reality_tolerance",
+    },
+}
+
+
 class _TwoRadialTDSE:
     """Shared orchestration for the public atomic and diatomic interfaces."""
-
-    _INTEGRATOR_OPTIONS = {
-        "crank-nicolson": {
-            "solver",
-            "rtol",
-            "atol",
-            "max_iterations",
-            "restart",
-            "preconditioner",
-            "preconditioner_options",
-            "reality_tolerance",
-        },
-        "sil": {
-            "max_krylov_dimension",
-            "rtol",
-            "atol",
-            "max_refinements",
-            "reorthogonalize",
-            "breakdown_tolerance",
-            "reality_tolerance",
-        },
-        "sia": {
-            "max_krylov_dimension",
-            "rtol",
-            "atol",
-            "max_refinements",
-            "reorthogonalize",
-            "breakdown_tolerance",
-            "reality_tolerance",
-        },
-        "cf4-sil": {
-            "max_krylov_dimension",
-            "rtol",
-            "atol",
-            "max_refinements",
-            "reorthogonalize",
-            "breakdown_tolerance",
-            "reality_tolerance",
-        },
-        "cf4-sia": {
-            "max_krylov_dimension",
-            "rtol",
-            "atol",
-            "max_refinements",
-            "reorthogonalize",
-            "breakdown_tolerance",
-            "reality_tolerance",
-        },
-    }
 
     def _configure_real_time(
         self,
@@ -170,15 +171,8 @@ class _TwoRadialTDSE:
         radial_kernel: RadialKernelMode,
         dipole_kernel: DipoleKernelMode,
     ) -> None:
-        if integrator not in self._INTEGRATOR_OPTIONS:
-            choices = ", ".join(sorted(self._INTEGRATOR_OPTIONS))
-            raise ValueError(f"integrator must be one of: {choices}")
+        options = _real_time_integrator_options(integrator, integrator_options)
         self.integrator = integrator
-        options = {} if integrator_options is None else dict(integrator_options)
-        unknown = set(options).difference(self._INTEGRATOR_OPTIONS[integrator])
-        if unknown:
-            names = ", ".join(sorted(unknown))
-            raise ValueError(f"unknown {integrator} integrator options: {names}")
         self.integrator_options = options.copy()
 
         self.field_gauge = _field_gauge(field_gauge)
@@ -221,33 +215,12 @@ class _TwoRadialTDSE:
                 "'crank-nicolson'"
             )
 
-        self.propagator = RealTimePropagator(
+        self.propagator = _build_two_radial_propagator(
+            integrator,
+            options,
             initial_time=initial_time,
             final_time=final_time,
             time_step=time_step,
-            integrator=integrator,
-            linear_solver=options.get("solver", "bicgstab"),
-            linear_rtol=options.get("rtol", 0.0),
-            linear_atol=options.get("atol", 1.0e-10),
-            linear_max_iterations=options.get("max_iterations"),
-            gmres_restart=options.get("restart"),
-            max_krylov_dimension=options.get("max_krylov_dimension", 20),
-            krylov_rtol=(
-                options.get("rtol", 1.0e-10)
-                if integrator != "crank-nicolson"
-                else 1.0e-10
-            ),
-            krylov_atol=(
-                options.get("atol", 0.0)
-                if integrator != "crank-nicolson"
-                else 0.0
-            ),
-            max_krylov_refinements=options.get("max_refinements", 8),
-            krylov_reorthogonalize=options.get("reorthogonalize", True),
-            krylov_breakdown_tolerance=options.get(
-                "breakdown_tolerance", 1.0e-14
-            ),
-            reality_tolerance=options.get("reality_tolerance", 1.0e-10),
             progress_interval=progress_interval,
         )
         if integrator == "crank-nicolson":
@@ -815,15 +788,31 @@ class TwoElectronAtomTDSE(_TwoRadialTDSE):
 
 
 class NonBornOppenheimerDiatomicIonTDSE(_TwoRadialTDSE):
-    """Propagate a non-Born--Oppenheimer three-body diatomic ion."""
+    """Propagate a non-Born--Oppenheimer three-body diatomic ion.
+
+    Select ``nuclear_motion="fixed_axis"`` for bond vibration without rotation.
+    """
 
     def __new__(
         cls,
         *args,
         wf_representation: Literal["uncoupled", "coupled"] = "uncoupled",
+        nuclear_motion: Literal["rotating", "fixed_axis"] = "rotating",
         **kwargs,
     ):
         if cls is NonBornOppenheimerDiatomicIonTDSE:
+            if nuclear_motion == "fixed_axis":
+                if wf_representation != "uncoupled":
+                    raise ValueError(
+                        "fixed-axis dynamics requires wf_representation='uncoupled'"
+                    )
+                from .fixed_axis_tdse import (
+                    FixedAxisNonBornOppenheimerDiatomicIonTDSE,
+                )
+
+                return FixedAxisNonBornOppenheimerDiatomicIonTDSE(*args, **kwargs)
+            if nuclear_motion != "rotating":
+                raise ValueError("nuclear_motion must be 'rotating' or 'fixed_axis'")
             if wf_representation == "coupled":
                 from .coupled_tdse import (
                     CoupledNonBornOppenheimerDiatomicIonTDSE,
@@ -843,6 +832,7 @@ class NonBornOppenheimerDiatomicIonTDSE(_TwoRadialTDSE):
         system: str,
         *,
         wf_representation: Literal["uncoupled"] = "uncoupled",
+        nuclear_motion: Literal["rotating"] = "rotating",
         electronic_grid: FEMDVRGridSpec,
         internuclear_grid: FEMDVRGridSpec,
         initial_state: InitialState | None = None,
@@ -1180,6 +1170,52 @@ class NonBornOppenheimerDiatomicIonTDSE(_TwoRadialTDSE):
         }
 
 
+def _real_time_integrator_options(integrator, integrator_options):
+    if integrator not in _INTEGRATOR_OPTIONS:
+        choices = ", ".join(sorted(_INTEGRATOR_OPTIONS))
+        raise ValueError(f"integrator must be one of: {choices}")
+    options = {} if integrator_options is None else dict(integrator_options)
+    unknown = set(options).difference(_INTEGRATOR_OPTIONS[integrator])
+    if unknown:
+        names = ", ".join(sorted(unknown))
+        raise ValueError(f"unknown {integrator} integrator options: {names}")
+    return options
+
+
+def _build_two_radial_propagator(
+    integrator, options, *, initial_time, final_time, time_step, progress_interval
+) -> RealTimePropagator:
+    return RealTimePropagator(
+        initial_time=initial_time,
+        final_time=final_time,
+        time_step=time_step,
+        integrator=integrator,
+        linear_solver=options.get("solver", "bicgstab"),
+        linear_rtol=options.get("rtol", 0.0),
+        linear_atol=options.get("atol", 1.0e-10),
+        linear_max_iterations=options.get("max_iterations"),
+        gmres_restart=options.get("restart"),
+        max_krylov_dimension=options.get("max_krylov_dimension", 20),
+        krylov_rtol=(
+            options.get("rtol", 1.0e-10)
+            if integrator != "crank-nicolson"
+            else 1.0e-10
+        ),
+        krylov_atol=(
+            options.get("atol", 0.0)
+            if integrator != "crank-nicolson"
+            else 0.0
+        ),
+        max_krylov_refinements=options.get("max_refinements", 8),
+        krylov_reorthogonalize=options.get("reorthogonalize", True),
+        krylov_breakdown_tolerance=options.get(
+            "breakdown_tolerance", 1.0e-14
+        ),
+        reality_tolerance=options.get("reality_tolerance", 1.0e-10),
+        progress_interval=progress_interval,
+    )
+
+
 def _axial_fields(fields, gauge: DipoleGauge):
     if fields is None:
         entries = ()
@@ -1189,6 +1225,12 @@ def _axial_fields(fields, gauge: DipoleGauge):
         isinstance(fields, Sequence)
         and len(fields) == 2
         and callable(fields[0])
+        and not callable(fields[1])
+        and not (
+            isinstance(fields[1], Sequence)
+            and len(fields[1]) == 2
+            and callable(fields[1][0])
+        )
     ):
         entries = (fields,)
     elif isinstance(fields, (str, bytes)) or not isinstance(fields, Iterable):
