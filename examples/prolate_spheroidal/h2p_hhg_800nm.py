@@ -6,6 +6,11 @@ carrier phase zero, and three optical cycles.  Its angular frequency is
 computed from 800 nm using CODATA 2018.  A prolate cubic CAP absorbs outgoing
 electronic probability near the outer xi boundary.
 
+SIA remains the default propagator. In length gauge,
+``--integrator spectral-split`` instead diagonalizes the field-free finite
+Hamiltonian once and uses a second-order spectral Strang split. The optional
+``--single-xi-element`` setting provides one global right-Radau xi element.
+
 The defaults define an initial HHG calculation, not a production-converged
 result.  Converge the box, CAP, xi and eta resolutions, time step, Krylov
 tolerances, and spectrum window before using the spectrum quantitatively.
@@ -28,6 +33,7 @@ from grid_tdse.prolate_spheroidal import (
     ProlateSpheroidalAbsorbingBoundaries,
     ProlateSpheroidalCubicCAP,
     ProlateSpheroidalDynamicsObservables,
+    ProlateSpheroidalFixedMSpectralSplitOperator,
     ProlateSpheroidalFixedMTimeDependentHamiltonian,
     ProlateSpheroidalOneElectronHamiltonian,
     diagonalize_fixed_m,
@@ -62,13 +68,38 @@ def parse_arguments():
         default=DEFAULT_WAVELENGTH_NM,
         help="carrier wavelength in nanometres",
     )
+    parser.add_argument("--cycles", type=float, default=N_CYCLES)
+    parser.add_argument("--phase", type=float, default=PHASE)
     parser.add_argument("--time-step", type=float, default=1/32)
+    parser.add_argument(
+        "--integrator",
+        choices=("sia", "spectral-split"),
+        default="sia",
+        help=(
+            "SIA or the length-gauge spectral Strang split operator "
+            "(default: sia)"
+        ),
+    )
     parser.add_argument("--xi-maximum", type=float, default=60.0)
+    parser.add_argument(
+        "--single-xi-element",
+        action="store_true",
+        help="use one global right-Radau xi element from 1 to xi-maximum",
+    )
     parser.add_argument("--outer-element-width", type=float, default=4.0)
     parser.add_argument("--xi-points-per-element", type=int, default=11)
     parser.add_argument("--eta-degree", type=int, default=15)
     parser.add_argument("--cap-alpha", type=float, default=0.8)
     parser.add_argument("--cap-eta", type=float, default=1.0e-3)
+    parser.add_argument(
+        "--spectral-energy-cutoff",
+        type=float,
+        default=None,
+        help=(
+            "optional field-free eigenenergy cutoff for spectral splitting; "
+            "the complete finite-grid eigensystem is retained by default"
+        ),
+    )
     parser.add_argument("--max-harmonic", type=float, default=150.0)
     parser.add_argument("--max-krylov-dimension", type=int, default=40)
     parser.add_argument("--krylov-rtol", type=float, default=1.0e-10)
@@ -126,9 +157,13 @@ def build_problem(arguments):
         particle_mass=1.0,
         name="H2+",
     )
-    boundaries = xi_boundaries(
-        arguments.xi_maximum,
-        arguments.outer_element_width,
+    boundaries = (
+        np.array([1.0, arguments.xi_maximum])
+        if arguments.single_xi_element
+        else xi_boundaries(
+            arguments.xi_maximum,
+            arguments.outer_element_width,
+        )
     )
     hamiltonian = ProlateSpheroidalOneElectronHamiltonian(
         system,
@@ -252,34 +287,44 @@ def main():
     else:
         field_label = f"{arguments.field_strength:g}".replace(".", "p")
         output_stem = f"H2plus_hhg_E{field_label}_{wavelength_label}nm"
+    if arguments.integrator == "spectral-split":
+        output_stem += "_spectral_split"
+    if arguments.single_xi_element:
+        output_stem += "_single_xi"
     if arguments.checkpoint_path is None:
         arguments.checkpoint_path = Path(f"{output_stem}.chkpt")
     if arguments.output is None:
         arguments.output = Path(f"{output_stem}.npz")
     if arguments.plot is None:
         arguments.plot = Path(f"{output_stem}.pdf")
+    if arguments.integrator != "spectral-split" and (
+        arguments.spectral_energy_cutoff is not None
+    ):
+        raise ValueError(
+            "--spectral-energy-cutoff requires --integrator spectral-split"
+        )
     pulse = SineSquareLaser(
         E0=arguments.field_strength,
         omega=omega,
-        ncycles=N_CYCLES,
+        ncycles=arguments.cycles,
         gauge=arguments.gauge,
-        phase=PHASE,
+        phase=arguments.phase,
         t0=PULSE_START,
     )
     electric_field = SineSquareLaser(
         E0=arguments.field_strength,
         omega=omega,
-        ncycles=N_CYCLES,
+        ncycles=arguments.cycles,
         gauge="length",
-        phase=PHASE,
+        phase=arguments.phase,
         t0=PULSE_START,
     )
     vector_potential = SineSquareLaser(
         E0=arguments.field_strength,
         omega=omega,
-        ncycles=N_CYCLES,
+        ncycles=arguments.cycles,
         gauge="velocity",
-        phase=PHASE,
+        phase=arguments.phase,
         t0=PULSE_START,
     )
     boundaries, hamiltonian, ground_state = build_problem(arguments)
@@ -297,6 +342,15 @@ def main():
         field_gauge=arguments.gauge,
         absorbing_boundaries=absorbing_boundaries,
     )
+    if arguments.integrator == "spectral-split":
+        if arguments.gauge != "length":
+            raise ValueError("spectral splitting requires --gauge length")
+        integration_method = ProlateSpheroidalFixedMSpectralSplitOperator(
+            action,
+            energy_cutoff=arguments.spectral_energy_cutoff,
+        )
+    else:
+        integration_method = "sia"
     observables = ProlateSpheroidalDynamicsObservables(
         hamiltonian,
         m=0,
@@ -307,7 +361,7 @@ def main():
         initial_time=PULSE_START,
         final_time=pulse.tprime,
         time_step=arguments.time_step,
-        integrator="sia",
+        integrator=integration_method,
         max_krylov_dimension=arguments.max_krylov_dimension,
         krylov_rtol=arguments.krylov_rtol,
         krylov_atol=arguments.krylov_atol,
@@ -328,8 +382,8 @@ def main():
             "wavelength_nm": arguments.wavelength_nm,
             "frequency_codata_set": FREQUENCY_CODATA_SET,
             "angular_frequency": omega,
-            "n_cycles": N_CYCLES,
-            "phase": PHASE,
+            "n_cycles": arguments.cycles,
+            "phase": arguments.phase,
             "start_time": PULSE_START,
             "duration": pulse.tprime,
         },
@@ -368,6 +422,7 @@ def main():
             "xi_points_per_element": arguments.xi_points_per_element,
             "eta_degree": arguments.eta_degree,
             "active_state_shape": list(hamiltonian.fixed_m_shape()),
+            "single_xi_element": arguments.single_xi_element,
         },
         "absorber": absorbing_boundaries.metadata,
         "propagator": propagator.integrator_metadata,
@@ -385,6 +440,10 @@ def main():
             **cutoff,
         },
     }
+    if isinstance(integration_method, ProlateSpheroidalFixedMSpectralSplitOperator):
+        metadata["spectral_eigensolver"] = {
+            "maximum_eigenpair_residual": integration_method.maximum_eigenpair_residual,
+        }
     arguments.output.parent.mkdir(parents=True, exist_ok=True)
     np.savez_compressed(
         arguments.output,
@@ -432,7 +491,8 @@ def main():
     print(f"Field strength:           {arguments.field_strength:.8f} a.u.")
     print(f"Wavelength:               {arguments.wavelength_nm:.6f} nm")
     print(f"Angular frequency:        {omega:.12f} a.u.")
-    print(f"Optical cycles:           {N_CYCLES:.1f}")
+    print(f"Optical cycles:           {arguments.cycles:.1f}")
+    print(f"Integrator:               {propagator.integrator}")
     print(f"Pulse duration:           {pulse.tprime:.12f} a.u.")
     print(f"Active state shape:       {hamiltonian.fixed_m_shape()}")
     print(f"Ground-state energy:      {ground_state.total_energy:.12f} E_h")

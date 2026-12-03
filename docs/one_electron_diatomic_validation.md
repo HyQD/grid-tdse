@@ -809,3 +809,97 @@ largest compact-box dipole change is `3.87e-5` and the largest corresponding
 HHG RMS change is `2.74e-6`; the lower-resolution changes are smaller than
 `7.7e-7` and `1.3e-7`, respectively. The field-free, norm, final-state,
 dipole, spectrum, time-step, box, and resolution acceptance gates all pass.
+
+## Spectral split-operator propagation
+
+The axial prolate implementation also provides a second-order spectral
+split operator for length-gauge dynamics. It is intended as an independent
+alternative to the matrix-free SIA propagation and as a useful reference for
+time-step and performance studies.
+
+Let `A_0` be the weak field-free Hamiltonian and `S` the diagonal prolate
+overlap metric. In the Euclidean symmetric representation,
+
+```math
+H_0^{(s)}=S^{-1/2}A_0S^{-1/2}
+          =U\,\mathrm{diag}(\epsilon_n)\,U^\dagger.
+```
+
+The public nodal wavefunction `psi` is mapped to
+`u=S^(1/2) psi`. A field-free interval is then evaluated spectrally as
+
+```math
+u(t+\Delta t)
+=U\,\mathrm{diag}
+ \left(\exp(-i\epsilon_n\Delta t)\right)U^\dagger u(t).
+```
+
+For the length-gauge Hamiltonian
+
+```math
+H(t)=H_0+V_L(t)+V_{\mathrm{CAP}},
+```
+
+the implemented Strang step is
+
+```math
+\begin{aligned}
+\psi(t+\Delta t)
+={}&\exp\left(-iH_0\frac{\Delta t}{2}\right)
+\exp\left[-i\Delta t
+\left(V_L\left(t+\frac{\Delta t}{2}\right)
++V_{\mathrm{CAP}}\right)\right] \\
+&\times
+\exp\left(-iH_0\frac{\Delta t}{2}\right)\psi(t).
+\end{aligned}
+```
+
+Both middle-step operators are diagonal on the prolate nodal grid. The
+generic symmetric composition is supplied by `integrator-lib.Strang2`;
+`grid-tdse` owns the metric transformations, eigensystem, physical field
+coupling, and absorber. A configured mask remains a post-step operation.
+
+The default retains the complete finite-grid field-free eigensystem. The
+field-free propagation is then unitary to floating-point accuracy when no
+absorber is active. An optional energy cutoff is available for controlled
+experiments, but it projects away the omitted eigenspace at every
+field-free half-step and therefore requires an explicit cutoff-convergence
+study. The method currently has three deliberate restrictions:
+
+- it supports one fixed magnetic quantum number at a time;
+- it supports axial length gauge, not velocity gauge;
+- dense construction and diagonalization of the field-free matrix limit the
+  practical finite-grid dimension.
+
+The HHG example exposes the method without changing its SIA default:
+
+```bash
+python examples/prolate_spheroidal/h2p_hhg_800nm.py \
+    --gauge length \
+    --integrator spectral-split \
+    --single-xi-element \
+    --xi-maximum 43 \
+    --xi-points-per-element 89 \
+    --eta-degree 24 \
+    --time-step 0.05
+```
+
+With one `xi` element, the grid uses one global right-Gauss--Radau rule and
+removes the outer endpoint through the existing Dirichlet policy. This is
+useful for comparisons with global-polynomial calculations. It does not, by
+itself, make the discretization identical to the time-dependent generalized
+pseudospectral method: the present propagator exponentiates the complete
+finite-grid field-free Hamiltonian spectrally.
+
+When calling `RealTimePropagator` directly, pass the same time-dependent
+Hamiltonian used to construct the split operator or its bound `apply`
+method. This applies to new runs, exact resumes, and continuations.
+The maximum eigensolver residual is a diagnostic. Exact restart checks
+the integration settings and accepts older split checkpoints that also
+recorded the residual.
+
+Automated tests establish exact field-free eigenstate phases, metric-norm
+conservation, second-order convergence against a direct dense matrix
+exponential, CAP-induced norm loss, checkpoint metadata, and rejection of
+velocity gauge. These are implementation tests rather than a production
+convergence claim for an HHG spectrum.
