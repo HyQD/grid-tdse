@@ -6,11 +6,76 @@ import grid_tdse.real_time.propagation as propagation_module
 from grid_tdse.real_time import RealTimePropagator
 
 
+class ExactDiagonalCustomIntegrator:
+    method = "test_exact_diagonal"
+
+    def __init__(self, energies):
+        self.energies = np.asarray(energies)
+
+    @property
+    def integrator_metadata(self):
+        return {
+            "method": self.method,
+            "order": "exact",
+        }
+
+    def __call__(self, state, time, step_size, linear_rhs):
+        del time, linear_rhs
+        return np.exp(-1j * step_size * self.energies) * state
+
+
 def _weighted_inner_product(weights):
     def inner_product(left, right):
         return np.sum(left.conj() * right * weights)
 
     return inner_product
+
+
+def test_real_time_accepts_metadata_described_custom_integrator():
+    energies = np.array([0.4, 0.9])
+    initial = np.array([1.0, -0.2j])
+    custom = ExactDiagonalCustomIntegrator(energies)
+    propagator = RealTimePropagator(
+        final_time=0.6,
+        time_step=0.2,
+        integrator=custom,
+        progress_interval=None,
+    )
+
+    result = propagator.propagate(
+        initial,
+        lambda state, time: energies * state,
+        np.vdot,
+    )
+
+    np.testing.assert_allclose(
+        result.state,
+        np.exp(-0.6j * energies) * initial,
+        atol=2.0e-14,
+    )
+    assert propagator.integrator == custom.method
+    assert propagator.integrator_metadata == custom.integrator_metadata
+    np.testing.assert_array_equal(result.linear_iterations, np.zeros(3))
+
+
+@pytest.mark.parametrize(
+    ("integrator", "error", "match"),
+    [
+        (object(), TypeError, "supported name or a callable"),
+        (lambda state, time, step_size, rhs: state, TypeError, "attribute 'method'"),
+    ],
+)
+def test_real_time_validates_custom_integrator_protocol(
+    integrator,
+    error,
+    match,
+):
+    with pytest.raises(error, match=match):
+        RealTimePropagator(
+            final_time=0.1,
+            time_step=0.1,
+            integrator=integrator,
+        )
 
 
 @pytest.mark.parametrize("linear_solver", ["gmres", "bicgstab"])

@@ -27,6 +27,9 @@ from .linear_response import (
     windowed_positive_frequency_spectrum,
 )
 from .representation import ProlateSpheroidalRepresentation
+from .spectral_split import (
+    ProlateSpheroidalFixedMSpectralSplitOperator,
+)
 
 __all__ = [
     "AreaNormalizedSineSquareImpulse",
@@ -40,6 +43,7 @@ __all__ = [
     "ProlateSpheroidalCubicCAP",
     "ProlateSpheroidalDynamicsObservables",
     "ProlateSpheroidalFixedMTimeDependentHamiltonian",
+    "ProlateSpheroidalFixedMSpectralSplitOperator",
     "ProlateSpheroidalOneElectronEigenstates",
     "ProlateSpheroidalOneElectronHamiltonian",
     "ProlateSpheroidalRepresentation",

@@ -208,10 +208,14 @@ class ProlateSpheroidalAbsorbingBoundaries:
         return values * cap
 
     def validate_integrator(self, integrator: str) -> None:
-        """Require an Arnoldi exponential method when a CAP is active."""
+        """Check support for the configured complex absorbing potential."""
 
-        if self.has_cap and integrator not in {"sia", "cf4-sia"}:
+        if self.has_cap and integrator not in {
+            "sia",
+            "cf4-sia",
+            "prolate_spectral_strang2",
+        }:
             raise ValueError(
-                "a prolate cubic CAP requires integrator 'sia' or "
-                "'cf4-sia'"
+                "a prolate cubic CAP requires integrator 'sia', "
+                "'cf4-sia', or the prolate spectral split operator"
             )

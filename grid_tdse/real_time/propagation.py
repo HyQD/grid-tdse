@@ -177,12 +177,19 @@ class RealTimePropagator:
 
     The interval is divided into uniform steps no larger than the requested
     time step, with the step size adjusted so that the final time is reached
-    exactly. Each step uses a matrix-free propagator from
-    :mod:`integrator_lib`. Crank--Nicolson, short-iterative Lanczos (SIL), and
+    exactly. Each step ordinarily uses a matrix-free propagator from
+    :mod:`integrator_lib`. Crank--Nicolson, short-iterative Lanczos (SIL),
     short-iterative Arnoldi (SIA), and fourth-order commutator-free Magnus
-    integration with either exponential backend are supported. The
-    second-order exponential methods sample a time-dependent Hamiltonian at
-    the temporal midpoint; CF4 samples it at two Gauss--Legendre nodes.
+    integration with either exponential backend are supported. A callable
+    integration object may instead provide a representation-specific step;
+    it must expose a nonempty ``method`` string and mapping-valued
+    ``integrator_metadata``. A custom integrator bound to a specific action
+    can provide ``validate_hamiltonian(hamiltonian)`` to check it before
+    propagation or restart. Its optional ``legacy_checkpoint_diagnostics``
+    lists obsolete keys to drop from stored integrator metadata during
+    exact resume. The second-order exponential methods sample a
+    time-dependent Hamiltonian at the temporal midpoint; CF4 samples it at
+    two Gauss--Legendre nodes.
 
     States are never normalized during real-time propagation. An optional
     post-step transformation can apply a representation-specific operation,
@@ -209,13 +216,16 @@ class RealTimePropagator:
         initial_time: float = 0.0,
         final_time: float,
         time_step: float,
-        integrator: Literal[
-            "crank-nicolson",
-            "sil",
-            "sia",
-            "cf4-sil",
-            "cf4-sia",
-        ] = "crank-nicolson",
+        integrator: (
+            Literal[
+                "crank-nicolson",
+                "sil",
+                "sia",
+                "cf4-sil",
+                "cf4-sia",
+            ]
+            | Callable
+        ) = "crank-nicolson",
         linear_solver: str = "gmres",
         linear_rtol: float = 1.0e-10,
         linear_atol: float = 0.0,
@@ -255,10 +265,31 @@ class RealTimePropagator:
             self.n_steps + 1,
         )
 
-        if integrator not in self._INTEGRATORS:
-            choices = ", ".join(sorted(self._INTEGRATORS))
-            raise ValueError(f"integrator must be one of: {choices}")
-        self.integrator = integrator
+        self._custom_integrator = None
+        if isinstance(integrator, str):
+            if integrator not in self._INTEGRATORS:
+                choices = ", ".join(sorted(self._INTEGRATORS))
+                raise ValueError(f"integrator must be one of: {choices}")
+            self.integrator = integrator
+        else:
+            if not callable(integrator):
+                raise TypeError(
+                    "integrator must be a supported name or a callable "
+                    "custom integrator"
+                )
+            method = getattr(integrator, "method", None)
+            if not isinstance(method, str) or not method:
+                raise TypeError(
+                    "a custom integrator must define a nonempty string "
+                    "attribute 'method'"
+                )
+            if method in self._INTEGRATORS:
+                raise ValueError(
+                    "a custom integrator method must not shadow a built-in "
+                    f"integrator name: {method!r}"
+                )
+            self.integrator = method
+            self._custom_integrator = integrator
 
         if linear_solver not in self._LINEAR_SOLVERS:
             choices = ", ".join(sorted(self._LINEAR_SOLVERS))
@@ -304,6 +335,12 @@ class RealTimePropagator:
         """Return a JSON-serializable description of the configured integrator."""
 
         return self._integrator_metadata().copy()
+
+    @property
+    def custom_integrator(self) -> Callable | None:
+        """Return the configured custom integration object, if any."""
+
+        return self._custom_integrator
 
     def propagate(
         self,
@@ -544,6 +581,11 @@ class RealTimePropagator:
 
         if not callable(hamiltonian):
             raise TypeError("hamiltonian must be callable")
+        validate_hamiltonian = getattr(
+            self._custom_integrator, "validate_hamiltonian", None
+        )
+        if validate_hamiltonian is not None:
+            validate_hamiltonian(hamiltonian)
         if not callable(inner_product):
             raise TypeError("inner_product must be callable")
         if inner_products is not None and not callable(inner_products):
@@ -778,6 +820,12 @@ class RealTimePropagator:
         linear_combination_factory,
         preconditioner,
     ):
+        if self._custom_integrator is not None:
+            if preconditioner is not None:
+                raise ValueError(
+                    "preconditioner is not accepted by a custom integrator"
+                )
+            return self._custom_integrator
         if self.integrator == "crank-nicolson":
             if inner_products is not None:
                 raise ValueError(
@@ -819,6 +867,33 @@ class RealTimePropagator:
         return exponential
 
     def _step_diagnostics(self, integrator) -> dict[str, int | float]:
+        if self._custom_integrator is not None:
+            return {
+                "linear_iterations": int(
+                    getattr(integrator, "last_linear_iterations", 0)
+                ),
+                "linear_residual_norm": float(
+                    getattr(integrator, "last_linear_residual_norm", 0.0)
+                ),
+                "krylov_operator_calls": int(
+                    getattr(integrator, "last_operator_calls", 0)
+                ),
+                "krylov_accepted_substeps": int(
+                    getattr(integrator, "last_accepted_substeps", 0)
+                ),
+                "krylov_rejected_substeps": int(
+                    getattr(integrator, "last_rejected_substeps", 0)
+                ),
+                "krylov_refinement_depth": int(
+                    getattr(integrator, "last_refinement_depth", 0)
+                ),
+                "krylov_dimension": int(
+                    getattr(integrator, "last_krylov_dimension", 0)
+                ),
+                "krylov_error_estimate": float(
+                    getattr(integrator, "last_error_estimate", 0.0)
+                ),
+            }
         if self.integrator == "crank-nicolson":
             return {
                 "linear_iterations": int(integrator.last_iterations),
@@ -842,6 +917,26 @@ class RealTimePropagator:
         }
 
     def _integrator_metadata(self) -> dict[str, Any]:
+        if self._custom_integrator is not None:
+            metadata = getattr(
+                self._custom_integrator,
+                "integrator_metadata",
+                None,
+            )
+            if callable(metadata):
+                metadata = metadata()
+            if not isinstance(metadata, Mapping):
+                raise TypeError(
+                    "a custom integrator must provide mapping-valued "
+                    "'integrator_metadata'"
+                )
+            result = dict(metadata)
+            if result.get("method") != self.integrator:
+                raise ValueError(
+                    "custom integrator metadata method must match its "
+                    f"method attribute {self.integrator!r}"
+                )
+            return result
         if self.integrator == "crank-nicolson":
             return {
                 "method": "crank_nicolson",
@@ -918,7 +1013,15 @@ class RealTimePropagator:
             atol=1.0e-15,
         ):
             raise ValueError("exact resume requires the original time step")
-        if integrator_metadata != segment.integrator:
+        legacy_diagnostics = getattr(
+            self._custom_integrator, "legacy_checkpoint_diagnostics", ()
+        )
+        stored_integrator_metadata = {
+            key: value
+            for key, value in segment.integrator.items()
+            if key not in legacy_diagnostics
+        }
+        if integrator_metadata != stored_integrator_metadata:
             raise ValueError("exact resume requires the original integrator settings")
         if dynamics != segment.dynamics:
             raise ValueError("exact resume requires matching dynamics metadata")
